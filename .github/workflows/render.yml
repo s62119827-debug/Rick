@@ -17,10 +17,6 @@ on:
         default: "Preview"
         type: choice
         options: [Preview, Video]
-  push:
-    paths:
-      - motion_pack.zip
-      - .github/workflows/render.yml
 
 env:
   VIDEO: 02_motion
@@ -75,6 +71,8 @@ jobs:
           path: parts
       - name: Join parts and add voice
         run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg
           unzip -q -o motion_pack.zip -d pack
           for i in 1 2 3 4 5 6 7 8; do echo "file 'parts/part$i/part$i.mp4'" >> list.txt; done
           ffmpeg -y -f concat -safe 0 -i list.txt -c copy silent.mp4
