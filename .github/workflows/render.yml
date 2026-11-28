@@ -1,65 +1,85 @@
-name: Render video
+name: Render motion video (chunked)
+
+# Splits the 1392 frames into 8 parts that render AT THE SAME TIME on 8 machines,
+# then joins them and adds your voice. Each part takes ~1/8 of the time, so nothing hits the time limit.
+# If one part fails, open the run and press "Re-run failed jobs": only that part renders again.
 
 on:
   workflow_dispatch:
     inputs:
       look:
-        description: "Light: full or lite"
+        description: "Light: lite or full"
         default: "full"
         type: choice
-        options: [full, lite]
+        options: [lite, full]
       size:
-        description: "Preview = 540x960 (fast), Video = 1080x1920"
+        description: "Size: Preview (540x960) or Video (1080x1920)"
         default: "Preview"
         type: choice
         options: [Preview, Video]
-      video:
-        description: "Video folder name in src/videos"
-        default: "02_my_story"
+  push:
+    paths:
+      - motion_pack.zip
+      - .github/workflows/render.yml
+
+env:
+  VIDEO: 02_motion
+  LOOK: ${{ github.event.inputs.look || 'full' }}
+  SIZE: ${{ github.event.inputs.size || 'Preview' }}
 
 jobs:
-  render:
+  part:
     runs-on: ubuntu-latest
-    timeout-minutes: 180
+    timeout-minutes: 340
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3, 4, 5, 6, 7, 8]
     steps:
       - uses: actions/checkout@v4
-
+      - name: Unpack
+        run: |
+          unzip -q animated-shorts-kit.zip
+          unzip -q -o motion_pack.zip -d animated-shorts-kit/code
       - uses: actions/setup-node@v4
         with:
           node-version: 20
-
-      - name: Unpack the kit and the story pack
-        run: |
-          unzip -q animated-shorts-kit.zip -d work
-          unzip -qo my_story_pack.zip -d work/animated-shorts-kit/code
-
-      - name: System libraries for Chrome
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libnss3 libdbus-1-3 libatk1.0-0 libatk-bridge2.0-0 libasound2t64 libxrandr2 libxkbcommon-x11-0 libxfixes3 libxcomposite1 libxdamage1 libgbm-dev libcups2
-
       - name: Install
-        working-directory: work/animated-shorts-kit/code
-        run: npm install
-
-      - name: Checks
-        working-directory: work/animated-shorts-kit/code
-        run: npx tsx --tsconfig src/videos/${{ inputs.video }}/tsconfig.json src/engine/check/gates.ts
-        env:
-          VIDEO: ${{ inputs.video }}
-
-      - name: Render
-        working-directory: work/animated-shorts-kit/code
+        working-directory: animated-shorts-kit/code
         run: |
+          npm install
+          sudo apt-get update
+          sudo apt-get install -y libnss3 libdbus-1-3 libatk1.0-0 libasound2t64 libxrandr2 libxkbcommon-dev libxfixes3 libxcomposite1 libxdamage1 libgbm-dev libatk-bridge2.0-0 libcups2
+      - name: Checks (must pass)
+        working-directory: animated-shorts-kit/code
+        run: npx tsx --tsconfig src/videos/$VIDEO/tsconfig.json src/engine/check/gates.ts
+      - name: Render this part
+        working-directory: animated-shorts-kit/code
+        run: |
+          P=${{ matrix.part }}
+          START=$(( (P-1)*174 )); END=$(( P*174-1 )); [ $P -eq 8 ] && END=1391
           mkdir -p out
-          npx remotion render src/index.ts ${{ inputs.size }} out/${{ inputs.video }}_${{ inputs.look }}.mp4 --codec h264 --gl=swangle --concurrency=2
-        env:
-          VIDEO: ${{ inputs.video }}
-          REMOTION_LOOK: ${{ inputs.look }}
-
-      - name: Save the video
-        uses: actions/upload-artifact@v4
+          REMOTION_LOOK=$LOOK npx remotion render src/index.ts $SIZE out/part$P.mp4 --codec h264 --muted --frames=$START-$END --concurrency=2 --gl=swangle
+      - uses: actions/upload-artifact@v4
         with:
-          name: rendered-video
-          path: work/animated-shorts-kit/code/out/*.mp4
-          
+          name: part${{ matrix.part }}
+          path: animated-shorts-kit/code/out/part${{ matrix.part }}.mp4
+
+  join:
+    needs: part
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: parts
+      - name: Join parts and add voice
+        run: |
+          unzip -q -o motion_pack.zip -d pack
+          for i in 1 2 3 4 5 6 7 8; do echo "file 'parts/part$i/part$i.mp4'" >> list.txt; done
+          ffmpeg -y -f concat -safe 0 -i list.txt -c copy silent.mp4
+          ffmpeg -y -i silent.mp4 -i pack/public/$VIDEO/voice.wav -map 0:v -map 1:a -c:v copy -c:a aac -shortest motion.mp4
+      - uses: actions/upload-artifact@v4
+        with:
+          name: motion-video
+          path: motion.mp4
